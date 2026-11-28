@@ -54,7 +54,7 @@ pub fn alias(rest: &str, aliases: &mut Aliases) -> Result<String, String> {
     match rest.split_once('=') {
         // alias name=value
         Some((name, value)) => {
-            let value = value.trim_matches(|c| c == '"' || c == '\'');
+            let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
             aliases.insert(name.trim().to_string(), value.to_string());
             Ok(String::new())
         }
