@@ -5,25 +5,43 @@ use std::process::{Command, Stdio};
 use crate::{builtins, expand, redirect};
 use crate::builtins::Aliases;
 
+enum Outcome {
+    Success,
+    Failure,
+    Exit, // stop the whole shell
+}
+
 // Runs one line. Returns false if the shell should exit.
 pub fn run_line(line: &str, aliases: &mut Aliases) -> bool {
-    match run(line, aliases) {
-        Ok(keep_going) => keep_going,
+    for chain in line.split(';') {
+        for command in chain.split("&&") {
+            match run_command(command, aliases) {
+                Outcome::Exit => return false,
+                Outcome::Failure => break, //skip the rest of this && chain
+                Outcome::Success => {}
+            }
+        }
+    }
+    true
+}
+
+fn run_command(command: &str, aliases: &mut Aliases) -> Outcome {
+    match run(command, aliases) {
+        Ok(outcome) => outcome,
         Err(message) => {
             eprintln!("{}", message);
-            true
+            Outcome::Failure
         }
     }
 }
 
 // Does the real work. An Err here means "print this message and carry on".
 // The `?` after a call means: if it failed, stop and return that error.
-fn run(line: &str, aliases: &mut Aliases) -> Result<bool, String> {
+fn run(line: &str, aliases: &mut Aliases) -> Result<Outcome, String> {
     let line = line.trim();
     if line == "alias" || line.starts_with("alias ") {
         let result = builtins::alias(&line[5..], aliases);
-        print_builtin_result(result, None, None);
-        return Ok(true);
+        return Ok(print_builtin_result(result, None, None));
     }
     // if first word is an alias, swap it for its value
     let line = replace_alias(line, aliases);
@@ -32,7 +50,7 @@ fn run(line: &str, aliases: &mut Aliases) -> Result<bool, String> {
     let words: Vec<&str> = line.split_whitespace().collect();
     let (words, redirects) = redirect::parse(&words)?;
     if words.is_empty() {
-        return Ok(true);
+        return Ok(Outcome::Success);
     }
 
     let command = words[0].as_str();
@@ -44,16 +62,15 @@ fn run(line: &str, aliases: &mut Aliases) -> Result<bool, String> {
 
     // execute
     if command == "exit" {
-        return Ok(false);
+        return Ok(Outcome::Exit);
     }
 
     if command == "cd" || command == "ls" || command == "pwd" {
         let result = run_builtin(command, &args);
-        print_builtin_result(result, out_file, err_file);
+        Ok(print_builtin_result(result, out_file, err_file))
     } else {
-        run_external(command, &args, out_file, err_file);
+        Ok(run_external(command, &args, out_file, err_file))
     }
-    Ok(true)
 }
 
 // if the first word is an alias, replace it with its value
@@ -88,11 +105,13 @@ fn run_builtin(command: &str, args: &[String]) -> Result<String, String> {
 }
 
 // Puts the builtin's text in the redirect file, or prints it if there is none
-fn print_builtin_result(result: Result<String, String>, out_file: Option<File>, err_file: Option<File>) {
+fn print_builtin_result(result: Result<String, String>, out_file: Option<File>, err_file: Option<File>) -> Outcome {
+    let outcome = if result.is_ok() { Outcome::Success } else { Outcome::Failure };
     match result {
         Ok(text) => write_or_print(text, out_file, false),
         Err(message) => write_or_print(message + "\n", err_file, true),
     }
+    outcome
 }
 
 // If there is a file, write the text into it. Otherwise print to the terminal
@@ -113,7 +132,7 @@ fn write_or_print(text: String, file: Option<File>, is_error: bool) {
 }
 
 // Starts an external program, with its output going to the files if redirected
-fn run_external(command: &str, args: &[String], out_file: Option<File>, err_file: Option<File>) {
+fn run_external(command: &str, args: &[String], out_file: Option<File>, err_file: Option<File>) -> Outcome{
     let mut process = Command::new(command);
     process.args(args);
 
@@ -124,7 +143,12 @@ fn run_external(command: &str, args: &[String], out_file: Option<File>, err_file
         process.stderr(Stdio::from(file));
     }
 
-    if let Err(e) = process.status() {
-        eprintln!("{}: {}", command, e);
+    match process.status() {
+        Ok(status) if status.success() => Outcome::Success,
+        Ok(_) => Outcome::Failure, // the program ran but exited with an error
+        Err(e) => {
+            eprintln!("{}: {}", command, e);
+            Outcome::Failure // the program couldn't even start
+        }
     }
 }
