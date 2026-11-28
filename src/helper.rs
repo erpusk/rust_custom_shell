@@ -6,7 +6,7 @@ use rustyline::completion::{Completer, Pair};
 use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::{Context, Helper, Hinter, Validator};
 
-const BUILTINS: [&str; 4] = ["cd", "ls", "pwd", "exit"];
+const BUILTINS: [&str; 5] = ["cd", "ls", "pwd", "exit", "alias"];
 const GREEN: &str = "\x1b[32m";
 const RED: &str = "\x1b[31m";
 const RESET: &str = "\x1b[0m";

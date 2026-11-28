@@ -3,10 +3,11 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::{builtins, expand, redirect};
+use crate::builtins::Aliases;
 
 // Runs one line. Returns false if the shell should exit.
-pub fn run_line(line: &str) -> bool {
-    match run(line) {
+pub fn run_line(line: &str, aliases: &mut Aliases) -> bool {
+    match run(line, aliases) {
         Ok(keep_going) => keep_going,
         Err(message) => {
             eprintln!("{}", message);
@@ -17,7 +18,16 @@ pub fn run_line(line: &str) -> bool {
 
 // Does the real work. An Err here means "print this message and carry on".
 // The `?` after a call means: if it failed, stop and return that error.
-fn run(line: &str) -> Result<bool, String> {
+fn run(line: &str, aliases: &mut Aliases) -> Result<bool, String> {
+    let line = line.trim();
+    if line == "alias" || line.starts_with("alias ") {
+        let result = builtins::alias(&line[5..], aliases);
+        print_builtin_result(result, None, None);
+        return Ok(true);
+    }
+    // if first word is an alias, swap it for its value
+    let line = replace_alias(line, aliases);
+
     // parse
     let words: Vec<&str> = line.split_whitespace().collect();
     let (words, redirects) = redirect::parse(&words)?;
@@ -44,6 +54,17 @@ fn run(line: &str) -> Result<bool, String> {
         run_external(command, &args, out_file, err_file);
     }
     Ok(true)
+}
+
+// if the first word is an alias, replace it with its value
+// done only once, so 'alias ls="ls -l"' can't loop forever
+fn replace_alias(line: &str, aliases: &Aliases) -> String {
+    let first_word = line.split_whitespace().next().unwrap_or("");
+
+    match aliases.get(first_word) {
+        Some(value) => format!("{}{}", value, &line[first_word.len()..]),
+        None => line.to_string(),
+    }
 }
 
 // Opens (creates) the file if a name was given

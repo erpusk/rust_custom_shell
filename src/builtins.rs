@@ -1,4 +1,7 @@
 use std::env;
+use std::collections::HashMap;
+
+pub type Aliases = HashMap<String, String>;
 
 pub fn cd(args: &[String]) -> Result<String, String> {
     let target = match args.first() {
@@ -29,4 +32,36 @@ pub fn ls(args: &[String]) -> Result<String, String> {
         return Ok(String::new());
     }
     Ok(names.join("\n") + "\n")
+}
+
+// 'rest' is everything after word "alias".
+pub fn alias(rest: &str, aliases: &mut Aliases) -> Result<String, String> {
+    let rest = rest.trim();
+
+    // No argument after "alias", so list all aliases
+    if rest.is_empty() {
+        let mut lines: Vec<String> = Vec::new();
+        for (name, value) in aliases.iter() {
+            lines.push(format!("alias {}='{}'", name, value));
+        }
+        lines.sort();
+        if lines.is_empty() {
+            return Ok(String::new());
+        }
+        return Ok(lines.join("\n") + "\n");
+    }
+
+    match rest.split_once('=') {
+        // alias name=value
+        Some((name, value)) => {
+            let value = value.trim_matches(|c| c == '"' || c == '\'');
+            aliases.insert(name.trim().to_string(), value.to_string());
+            Ok(String::new())
+        }
+        //alias name
+        None => match aliases.get(rest) {
+            Some(value) => Ok(format!("alias {}='{}'\n", rest, value)),
+            None => Err(format!("alias: {}: not found", rest)),
+        },
+    }
 }
