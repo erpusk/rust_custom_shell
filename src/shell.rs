@@ -1,0 +1,109 @@
+use std::fs::File;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use crate::{builtins, expand, redirect};
+
+// Runs one line. Returns false if the shell should exit.
+pub fn run_line(line: &str) -> bool {
+    match run(line) {
+        Ok(keep_going) => keep_going,
+        Err(message) => {
+            eprintln!("{}", message);
+            true
+        }
+    }
+}
+
+// Does the real work. An Err here means "print this message and carry on".
+// The `?` after a call means: if it failed, stop and return that error.
+fn run(line: &str) -> Result<bool, String> {
+    // parse
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let (words, redirects) = redirect::parse(&words)?;
+    if words.is_empty() {
+        return Ok(true);
+    }
+
+    let command = words[0].as_str();
+    let args = expand::expand(&words[1..]);
+
+    // Open the redirect files (like a real shell, before running)
+    let out_file = open_file(redirects.stdout_file)?;
+    let err_file = open_file(redirects.stderr_file)?;
+
+    // execute
+    if command == "exit" {
+        return Ok(false);
+    }
+
+    if command == "cd" || command == "ls" || command == "pwd" {
+        let result = run_builtin(command, &args);
+        print_builtin_result(result, out_file, err_file);
+    } else {
+        run_external(command, &args, out_file, err_file);
+    }
+    Ok(true)
+}
+
+// Opens (creates) the file if a name was given
+fn open_file(name: Option<String>) -> Result<Option<File>, String> {
+    match name {
+        None => Ok(None),
+        Some(path) => match File::create(&path) {
+            Ok(file) => Ok(Some(file)),
+            Err(e) => Err(format!("{}: {}", path, e)),
+        },
+    }
+}
+
+// Builtins return Ok(output text) or Err(error message)
+fn run_builtin(command: &str, args: &[String]) -> Result<String, String> {
+    match command {
+        "cd" => builtins::cd(args),
+        "ls" => builtins::ls(args),
+        _ => builtins::pwd(),
+    }
+}
+
+// Puts the builtin's text in the redirect file, or prints it if there is none
+fn print_builtin_result(result: Result<String, String>, out_file: Option<File>, err_file: Option<File>) {
+    match result {
+        Ok(text) => write_or_print(text, out_file, false),
+        Err(message) => write_or_print(message + "\n", err_file, true),
+    }
+}
+
+// If there is a file, write the text into it. Otherwise print to the terminal
+// (stderr if is_error is true, stdout if false).
+fn write_or_print(text: String, file: Option<File>, is_error: bool) {
+    match file {
+        Some(mut f) => {
+            let _ = f.write_all(text.as_bytes());
+        }
+        None => {
+            if is_error {
+                eprint!("{}", text);
+            } else {
+                print!("{}", text);
+            }
+        }
+    }
+}
+
+// Starts an external program, with its output going to the files if redirected
+fn run_external(command: &str, args: &[String], out_file: Option<File>, err_file: Option<File>) {
+    let mut process = Command::new(command);
+    process.args(args);
+
+    if let Some(file) = out_file {
+        process.stdout(Stdio::from(file));
+    }
+    if let Some(file) = err_file {
+        process.stderr(Stdio::from(file));
+    }
+
+    if let Err(e) = process.status() {
+        eprintln!("{}: {}", command, e);
+    }
+}
