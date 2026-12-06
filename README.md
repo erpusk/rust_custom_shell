@@ -38,6 +38,3 @@ binary, set `SHELL_BIN`:
 ```bash
 SHELL_BIN=/path/to/shell cargo test
 ```
-
-The assignment specification is available in the
-[ITS8020 homework description](https://github.com/kilpkonn/its8020-materials/blob/master/hw.md#homework).
