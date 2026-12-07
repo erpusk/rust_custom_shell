@@ -48,7 +48,8 @@ fn cd_changes_directory() {
     let dir = test_dir("cd");
     fs::create_dir(dir.join("sub")).unwrap();
     let (out, _) = run_shell("cd sub\npwd\n", &dir);
-    assert!(out.contains("shelltest_cd/sub"));
+    let expected = dir.join("sub");
+    assert!(out.contains(expected.to_str().unwrap()));
 }
 
 #[test]
