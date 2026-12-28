@@ -1,6 +1,6 @@
-use std::fs::read_dir;
 use std::borrow::Cow;
 use std::env;
+use std::fs::read_dir;
 
 use rustyline::completion::{Completer, Pair};
 use rustyline::highlight::{CmdKind, Highlighter};
@@ -53,12 +53,18 @@ impl Completer for ShellHelper {
                 names.push(entry.file_name().to_string_lossy().to_string());
             }
         }
-        
+
         names.retain(|n| n.starts_with(word));
         names.sort();
         names.dedup();
 
-        let candidates = names.into_iter().map(|n| Pair { display: n.clone(), replacement: n }).collect();
+        let candidates = names
+            .into_iter()
+            .map(|n| Pair {
+                display: n.clone(),
+                replacement: n,
+            })
+            .collect();
 
         Ok((start, candidates))
     }
@@ -71,7 +77,11 @@ impl Highlighter for ShellHelper {
         if first.is_empty() {
             return Cow::Borrowed(line);
         }
-        let color = if all_commands().iter().any(|c| c == first) { GREEN } else { RED };
+        let color = if all_commands().iter().any(|c| c == first) {
+            GREEN
+        } else {
+            RED
+        };
         let rest = &line[first.len()..];
         Cow::Owned(format!("{}{}{}{}", color, first, RESET, rest))
     }

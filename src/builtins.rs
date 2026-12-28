@@ -1,5 +1,5 @@
-use std::env;
 use std::collections::HashMap;
+use std::env;
 
 pub type Aliases = HashMap<String, String>;
 

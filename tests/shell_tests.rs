@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 // Choose which binary to test. Override with: SHELL_BIN=/path/to/other/shell cargo test
 fn shell_bin() -> String {
@@ -17,6 +17,11 @@ fn test_dir(name: &str) -> PathBuf {
 
 // Runs the shell inside `dir`, feeds it `input`, returns (stdout, stderr)
 fn run_shell(input: &str, dir: &PathBuf) -> (String, String) {
+    let (stdout, stderr, _) = run_shell_with_status(input, dir);
+    (stdout, stderr)
+}
+
+fn run_shell_with_status(input: &str, dir: &PathBuf) -> (String, String, ExitStatus) {
     let mut child = Command::new(shell_bin())
         .current_dir(dir)
         .env("HOME", dir)
@@ -38,6 +43,7 @@ fn run_shell(input: &str, dir: &PathBuf) -> (String, String) {
     (
         String::from_utf8_lossy(&output.stdout).to_string(),
         String::from_utf8_lossy(&output.stderr).to_string(),
+        output.status,
     )
 }
 
@@ -212,4 +218,50 @@ fn parenthesized_shell_binary_can_be_a_pipeline_stage() {
     let input = format!("echo 'echo inner' | ({})\n", shell_bin());
     let (out, _) = run_shell(&input, &dir);
     assert!(out.lines().any(|line| line == "inner"));
+}
+
+#[test]
+fn variables_expand_in_double_quotes_and_assignments_persist() {
+    let dir = test_dir("variables_simple");
+    let (out, _) = run_shell("FOO=123; BAR=abc; echo \"$BAR $FOO\"\n", &dir);
+    assert_eq!(out.trim(), "abc 123");
+}
+
+#[test]
+fn single_quotes_keep_variable_references_literal() {
+    let dir = test_dir("variables_literal");
+    let (out, _) = run_shell("BAR=abc; FOO='$BAR'; echo \"$FOO\"\n", &dir);
+    assert_eq!(out.trim(), "$BAR");
+}
+
+#[test]
+fn unset_variables_expand_to_empty() {
+    let dir = test_dir("variables_unset");
+    let (out, _) = run_shell("FOO=123; echo \"a $BAR $FOO\"\n", &dir);
+    assert_eq!(out.trim(), "a  123");
+}
+
+#[test]
+fn last_status_expands_and_becomes_process_exit_status() {
+    let dir = test_dir("last_status");
+    let (out, _, status) = run_shell_with_status("false; echo $?; false\n", &dir);
+    assert_eq!(out.trim(), "1");
+    assert_eq!(status.code(), Some(1));
+}
+
+#[test]
+fn aliases_expand_through_chains() {
+    let dir = test_dir("alias_chain");
+    let input = "alias a=echo; alias b=a; alias c=\"b foo\"; c\n";
+    let (out, _) = run_shell(input, &dir);
+    assert_eq!(out.trim(), "foo");
+}
+
+#[test]
+fn alias_cycles_report_an_error_and_shell_continues() {
+    let dir = test_dir("alias_cycle");
+    let input = "alias a=b; alias b=a; a; echo alive\n";
+    let (out, err) = run_shell(input, &dir);
+    assert!(err.contains("alias: expansion loop"));
+    assert_eq!(out.trim(), "alive");
 }

@@ -16,7 +16,7 @@ pub fn expand(args: &[String]) -> Vec<String> {
                 }
                 Err(_) => result.push(arg.to_string()),
             }
-        } else if *arg == "."{
+        } else if *arg == "." {
             match env::current_dir() {
                 Ok(dir) => result.push(dir.display().to_string()),
                 Err(_) => result.push(arg.to_string()),
@@ -52,7 +52,7 @@ fn expand_glob(pattern: &str) -> Vec<String> {
 
             if name.len() >= prefix.len() + suffix.len()
                 && name.starts_with(prefix)
-                && name.ends_with(suffix) 
+                && name.ends_with(suffix)
             {
                 matches.push(name);
             }

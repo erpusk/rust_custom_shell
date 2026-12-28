@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
@@ -10,18 +12,41 @@ use crate::{builtins, expand, parser};
 
 static NEXT_PIPE_FILE: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Default)]
+pub struct ShellState {
+    aliases: Aliases,
+    variables: HashMap<String, String>,
+    last_status: i32,
+}
+
+impl ShellState {
+    pub fn exit_status(&self) -> i32 {
+        self.last_status
+    }
+}
+
 enum Outcome {
     Success,
     Failure,
     Exit, // stop the whole shell
 }
 
+impl Outcome {
+    fn status(&self) -> i32 {
+        match self {
+            Outcome::Success | Outcome::Exit => 0,
+            Outcome::Failure => 1,
+        }
+    }
+}
+
 // Runs one line. Returns false if the shell should exit.
-pub fn run_line(line: &str, aliases: &mut Aliases) -> bool {
+pub fn run_line(line: &str, state: &mut ShellState) -> bool {
     let parsed = match parser::parse_line(line) {
         Ok(parsed) => parsed,
         Err(message) => {
             eprintln!("{}", message);
+            state.last_status = 2;
             return true;
         }
     };
@@ -39,11 +64,15 @@ pub fn run_line(line: &str, aliases: &mut Aliases) -> bool {
                 }
             }
 
-            previous = if pipeline.commands.len() == 1 {
-                run_command(&pipeline.commands[0], aliases)
+            let outcome = if pipeline.commands.len() == 1 {
+                run_command(&pipeline.commands[0], state)
             } else {
-                run_pipeline(&pipeline.commands, aliases)
+                run_pipeline(&pipeline.commands, state)
             };
+            if !matches!(outcome, Outcome::Exit) {
+                state.last_status = outcome.status();
+            }
+            previous = outcome;
             if matches!(previous, Outcome::Exit) {
                 return false;
             }
@@ -52,8 +81,8 @@ pub fn run_line(line: &str, aliases: &mut Aliases) -> bool {
     true
 }
 
-fn run_command(command: &ParsedCommand, aliases: &mut Aliases) -> Outcome {
-    match run(command, aliases) {
+fn run_command(command: &ParsedCommand, state: &mut ShellState) -> Outcome {
+    match run(command, state) {
         Ok(outcome) => outcome,
         Err(message) => {
             eprintln!("{}", message);
@@ -64,15 +93,24 @@ fn run_command(command: &ParsedCommand, aliases: &mut Aliases) -> Outcome {
 
 // Does the real work. An Err here means "print this message and carry on".
 // The `?` after a call means: if it failed, stop and return that error.
-fn run(command: &ParsedCommand, aliases: &mut Aliases) -> Result<Outcome, String> {
-    let words = command_words(command, aliases)?;
-    if words.is_empty() {
-        return Ok(Outcome::Success);
+fn run(command: &ParsedCommand, state: &mut ShellState) -> Result<Outcome, String> {
+    if command
+        .words
+        .first()
+        .is_some_and(|word| word.text == "alias")
+    {
+        let arguments = command.words[1..]
+            .iter()
+            .map(|word| word.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let result = builtins::alias(&arguments, &mut state.aliases);
+        return Ok(print_builtin_result(result, None, None));
     }
 
-    if words[0] == "alias" {
-        let result = builtins::alias(&words[1..].join(" "), aliases);
-        return Ok(print_builtin_result(result, None, None));
+    let words = apply_assignments(command_words(command, state)?, state);
+    if words.is_empty() {
+        return Ok(Outcome::Success);
     }
 
     let command_name = words[0].as_str();
@@ -81,7 +119,7 @@ fn run(command: &ParsedCommand, aliases: &mut Aliases) -> Result<Outcome, String
     let mut stdout_file = None;
     let mut stderr_file = None;
     for redirect in &command.redirects {
-        let file = Some(redirect.target.text.clone());
+        let file = Some(expand_word(&redirect.target, state));
         match redirect.fd {
             parser::RedirectFd::Stdout => stdout_file = file,
             parser::RedirectFd::Stderr => stderr_file = file,
@@ -105,10 +143,28 @@ fn run(command: &ParsedCommand, aliases: &mut Aliases) -> Result<Outcome, String
     }
 }
 
-fn command_words(command: &ParsedCommand, aliases: &Aliases) -> Result<Vec<String>, String> {
-    let mut words: Vec<String> = command.words.iter().map(|word| word.text.clone()).collect();
-    if let Some(value) = words.first().and_then(|name| aliases.get(name)) {
-        let replacement = parser::parse_line(value)?;
+fn command_words(command: &ParsedCommand, state: &ShellState) -> Result<Vec<String>, String> {
+    let mut words: Vec<String> = command
+        .words
+        .iter()
+        .map(|word| expand_word(word, state))
+        .collect();
+    let mut visited = HashSet::new();
+
+    loop {
+        let Some(alias_name) = words
+            .first()
+            .filter(|name| state.aliases.contains_key(*name))
+            .cloned()
+        else {
+            break;
+        };
+        if !visited.insert(alias_name.clone()) {
+            return Err(format!("alias: expansion loop involving '{}'", alias_name));
+        }
+
+        let alias_value = state.aliases.get(&alias_name).unwrap();
+        let replacement = parser::parse_line(alias_value)?;
         let replacement_words = replacement
             .items
             .first()
@@ -118,22 +174,116 @@ fn command_words(command: &ParsedCommand, aliases: &Aliases) -> Result<Vec<Strin
                 command
                     .words
                     .iter()
-                    .map(|word| word.text.clone())
+                    .map(|word| expand_word(word, state))
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        words.splice(0..1, replacement_words);
+        let mut expanded_words = replacement_words;
+        expanded_words.extend(words.into_iter().skip(1));
+        words = expanded_words;
     }
     Ok(words)
 }
 
-fn run_pipeline(commands: &[ParsedCommand], aliases: &mut Aliases) -> Outcome {
+fn expand_word(word: &parser::Word, state: &ShellState) -> String {
+    word.segments
+        .iter()
+        .map(|segment| {
+            if segment.expand_variables {
+                expand_variables(&segment.text, &state.variables, state.last_status)
+            } else {
+                segment.text.clone()
+            }
+        })
+        .collect()
+}
+
+fn expand_variables(input: &str, variables: &HashMap<String, String>, last_status: i32) -> String {
+    let characters: Vec<char> = input.chars().collect();
+    let mut result = String::new();
+    let mut index = 0;
+
+    while index < characters.len() {
+        if characters[index] != '$' || index + 1 == characters.len() {
+            result.push(characters[index]);
+            index += 1;
+            continue;
+        }
+
+        let next = characters[index + 1];
+        if next == '?' {
+            result.push_str(&last_status.to_string());
+            index += 2;
+        } else if next == '{' {
+            if let Some(offset) = characters[index + 2..].iter().position(|ch| *ch == '}') {
+                let end = index + 2 + offset;
+                let name: String = characters[index + 2..end].iter().collect();
+                if let Some(value) = variables.get(&name) {
+                    result.push_str(value);
+                }
+                index = end + 1;
+            } else {
+                result.push('$');
+                index += 1;
+            }
+        } else if is_variable_start(next) {
+            let mut end = index + 2;
+            while end < characters.len() && is_variable_character(characters[end]) {
+                end += 1;
+            }
+            let name: String = characters[index + 1..end].iter().collect();
+            if let Some(value) = variables.get(&name) {
+                result.push_str(value);
+            }
+            index = end;
+        } else {
+            result.push('$');
+            index += 1;
+        }
+    }
+
+    result
+}
+
+fn is_variable_start(character: char) -> bool {
+    character == '_' || character.is_ascii_alphabetic()
+}
+
+fn is_variable_character(character: char) -> bool {
+    character == '_' || character.is_ascii_alphanumeric()
+}
+
+fn apply_assignments(mut words: Vec<String>, state: &mut ShellState) -> Vec<String> {
+    let mut assignment_count = 0;
+    for word in &words {
+        let Some((name, value)) = word.split_once('=') else {
+            break;
+        };
+        if name.is_empty()
+            || !name.chars().enumerate().all(|(index, character)| {
+                if index == 0 {
+                    is_variable_start(character)
+                } else {
+                    is_variable_character(character)
+                }
+            })
+        {
+            break;
+        }
+        state.variables.insert(name.to_string(), value.to_string());
+        assignment_count += 1;
+    }
+    words.drain(..assignment_count);
+    words
+}
+
+fn run_pipeline(commands: &[ParsedCommand], state: &mut ShellState) -> Outcome {
     let mut temporary_files = PipelineFiles::default();
     let mut previous_output = None;
     let mut outcome = Outcome::Success;
 
     for (index, command) in commands.iter().enumerate() {
-        let words = match command_words(command, aliases) {
+        let words = match command_words(command, state) {
             Ok(words) => words,
             Err(message) => {
                 eprintln!("{}", message);
@@ -141,6 +291,7 @@ fn run_pipeline(commands: &[ParsedCommand], aliases: &mut Aliases) -> Outcome {
                 continue;
             }
         };
+        let words = apply_assignments(words, state);
         if words.is_empty() {
             continue;
         }
@@ -162,8 +313,12 @@ fn run_pipeline(commands: &[ParsedCommand], aliases: &mut Aliases) -> Outcome {
         let mut stderr_path = None;
         for redirect in &command.redirects {
             match redirect.fd {
-                parser::RedirectFd::Stdout => stdout_path = Some(redirect.target.text.clone()),
-                parser::RedirectFd::Stderr => stderr_path = Some(redirect.target.text.clone()),
+                parser::RedirectFd::Stdout => {
+                    stdout_path = Some(expand_word(&redirect.target, state))
+                }
+                parser::RedirectFd::Stderr => {
+                    stderr_path = Some(expand_word(&redirect.target, state))
+                }
             }
         }
 

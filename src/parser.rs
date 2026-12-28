@@ -63,6 +63,13 @@ pub struct Command {
 pub struct Word {
     pub raw: String,
     pub text: String,
+    pub segments: Vec<WordSegment>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct WordSegment {
+    pub text: String,
+    pub expand_variables: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -177,13 +184,15 @@ fn parse_command(pair: pest::iterators::Pair<'_, Rule>) -> Result<Command, Strin
 
 fn parse_word(pair: pest::iterators::Pair<'_, Rule>) -> Word {
     let raw = pair.as_str().to_string();
-    let mut text = String::new();
+    let mut segments = Vec::new();
+    let mut segment_text = String::new();
+    let mut segment_expands = true;
     let mut quote = None;
     let mut escaped = false;
 
     for ch in raw.chars() {
         if escaped {
-            text.push(ch);
+            segment_text.push(ch);
             escaped = false;
         } else if quote == Some('"') && ch == '\\' {
             escaped = true;
@@ -192,9 +201,34 @@ fn parse_word(pair: pest::iterators::Pair<'_, Rule>) -> Word {
         } else if quote == Some(ch) {
             quote = None;
         } else {
-            text.push(ch);
+            let expands = quote != Some('\'');
+            if !segment_text.is_empty() && segment_expands != expands {
+                segments.push(WordSegment {
+                    text: std::mem::take(&mut segment_text),
+                    expand_variables: segment_expands,
+                });
+            }
+            if segment_text.is_empty() {
+                segment_expands = expands;
+            }
+            segment_text.push(ch);
         }
     }
 
-    Word { raw, text }
+    if !segment_text.is_empty() {
+        segments.push(WordSegment {
+            text: segment_text,
+            expand_variables: segment_expands,
+        });
+    }
+    let text = segments
+        .iter()
+        .map(|segment| segment.text.as_str())
+        .collect();
+
+    Word {
+        raw,
+        text,
+        segments,
+    }
 }
