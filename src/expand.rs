@@ -1,9 +1,9 @@
 use std::env;
 
-pub fn expand(args: &[String]) -> Vec<String> {
+pub fn expand_with_glob(args: &[String], glob_allowed: &[bool]) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
 
-    for arg in args {
+    for (index, arg) in args.iter().enumerate() {
         if *arg == "~" || arg.starts_with("~/") {
             match env::var("HOME") {
                 Ok(home) => {
@@ -21,7 +21,7 @@ pub fn expand(args: &[String]) -> Vec<String> {
                 Ok(dir) => result.push(dir.display().to_string()),
                 Err(_) => result.push(arg.to_string()),
             }
-        } else if arg.contains('*') {
+        } else if glob_allowed.get(index).copied().unwrap_or(true) && arg.contains('*') {
             result.extend(expand_glob(arg));
         } else {
             result.push(arg.to_string());

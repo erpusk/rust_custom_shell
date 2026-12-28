@@ -64,6 +64,7 @@ pub struct Word {
     pub raw: String,
     pub text: String,
     pub segments: Vec<WordSegment>,
+    pub expand_glob: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -189,6 +190,7 @@ fn parse_word(pair: pest::iterators::Pair<'_, Rule>) -> Word {
     let mut segment_expands = true;
     let mut quote = None;
     let mut escaped = false;
+    let mut expand_glob = false;
 
     for ch in raw.chars() {
         if escaped {
@@ -206,6 +208,9 @@ fn parse_word(pair: pest::iterators::Pair<'_, Rule>) -> Word {
         } else if quote == Some(ch) {
             quote = None;
         } else {
+            if quote.is_none() && matches!(ch, '*' | '$') {
+                expand_glob = true;
+            }
             let expands = quote != Some('\'');
             if !segment_text.is_empty() && segment_expands != expands {
                 segments.push(WordSegment {
@@ -235,5 +240,6 @@ fn parse_word(pair: pest::iterators::Pair<'_, Rule>) -> Word {
         raw,
         text,
         segments,
+        expand_glob,
     }
 }

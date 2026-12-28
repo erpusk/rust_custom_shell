@@ -32,6 +32,11 @@ enum Outcome {
     Exit, // stop the whole shell
 }
 
+struct ShellWord {
+    text: String,
+    expand_glob: bool,
+}
+
 impl Outcome {
     fn status(&self) -> i32 {
         match self {
@@ -128,8 +133,8 @@ fn run(command: &ParsedCommand, state: &mut ShellState) -> Result<Outcome, Strin
         return Ok(Outcome::Success);
     }
 
-    let command_name = words[0].as_str();
-    let args = expand::expand(&words[1..]);
+    let command_name = words[0].text.as_str();
+    let args = expand_arguments(&words[1..]);
 
     let mut stdout_file = None;
     let mut stderr_file = None;
@@ -183,15 +188,15 @@ fn run_background_command(command: &ParsedCommand, state: &mut ShellState) -> Ou
             return Outcome::Failure;
         }
     };
-    if words.is_empty() || words[0] == "exit" {
+    if words.is_empty() || words[0].text == "exit" {
         return Outcome::Success;
     }
-    if words[0] == "wait" {
+    if words[0].text == "wait" {
         return wait_for_jobs(state);
     }
 
-    let command_name = normalize_command_name(&words[0]);
-    let args = expand::expand(&words[1..]);
+    let command_name = normalize_command_name(&words[0].text);
+    let args = expand_arguments(&words[1..]);
     let mut stdout_path = None;
     let mut stderr_path = None;
     for redirect in &command.redirects {
@@ -248,17 +253,21 @@ fn wait_for_jobs(state: &mut ShellState) -> Outcome {
     outcome
 }
 
-fn command_words(command: &ParsedCommand, state: &ShellState) -> Result<Vec<String>, String> {
-    let mut words: Vec<String> = command
+fn command_words(command: &ParsedCommand, state: &ShellState) -> Result<Vec<ShellWord>, String> {
+    let mut words: Vec<ShellWord> = command
         .words
         .iter()
-        .map(|word| expand_word(word, state))
+        .map(|word| ShellWord {
+            text: expand_word(word, state),
+            expand_glob: word.expand_glob,
+        })
         .collect();
     let mut visited = HashSet::new();
 
     loop {
         let Some(alias_name) = words
             .first()
+            .map(|word| &word.text)
             .filter(|name| state.aliases.contains_key(*name))
             .cloned()
         else {
@@ -279,7 +288,10 @@ fn command_words(command: &ParsedCommand, state: &ShellState) -> Result<Vec<Stri
                 command
                     .words
                     .iter()
-                    .map(|word| expand_word(word, state))
+                    .map(|word| ShellWord {
+                        text: expand_word(word, state),
+                        expand_glob: word.expand_glob,
+                    })
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
@@ -288,6 +300,12 @@ fn command_words(command: &ParsedCommand, state: &ShellState) -> Result<Vec<Stri
         words = expanded_words;
     }
     Ok(words)
+}
+
+fn expand_arguments(words: &[ShellWord]) -> Vec<String> {
+    let arguments: Vec<String> = words.iter().map(|word| word.text.clone()).collect();
+    let glob_allowed: Vec<bool> = words.iter().map(|word| word.expand_glob).collect();
+    expand::expand_with_glob(&arguments, &glob_allowed)
 }
 
 fn expand_word(word: &parser::Word, state: &ShellState) -> String {
@@ -323,8 +341,12 @@ fn expand_variables(input: &str, variables: &HashMap<String, String>, last_statu
             if let Some(offset) = characters[index + 2..].iter().position(|ch| *ch == '}') {
                 let end = index + 2 + offset;
                 let name: String = characters[index + 2..end].iter().collect();
-                if let Some(value) = variables.get(&name) {
-                    result.push_str(value);
+                let value = variables
+                    .get(&name)
+                    .cloned()
+                    .or_else(|| std::env::var(&name).ok());
+                if let Some(value) = value {
+                    result.push_str(&value);
                 }
                 index = end + 1;
             } else {
@@ -337,8 +359,12 @@ fn expand_variables(input: &str, variables: &HashMap<String, String>, last_statu
                 end += 1;
             }
             let name: String = characters[index + 1..end].iter().collect();
-            if let Some(value) = variables.get(&name) {
-                result.push_str(value);
+            let value = variables
+                .get(&name)
+                .cloned()
+                .or_else(|| std::env::var(&name).ok());
+            if let Some(value) = value {
+                result.push_str(&value);
             }
             index = end;
         } else {
@@ -358,10 +384,10 @@ fn is_variable_character(character: char) -> bool {
     character == '_' || character.is_ascii_alphanumeric()
 }
 
-fn apply_assignments(mut words: Vec<String>, state: &mut ShellState) -> Vec<String> {
+fn apply_assignments(mut words: Vec<ShellWord>, state: &mut ShellState) -> Vec<ShellWord> {
     let mut assignment_count = 0;
     for word in &words {
-        let Some((name, value)) = word.split_once('=') else {
+        let Some((name, value)) = word.text.split_once('=') else {
             break;
         };
         if name.is_empty()
@@ -461,8 +487,8 @@ fn run_pipeline(commands: &[ParsedCommand], state: &mut ShellState) -> Outcome {
             None => None,
         };
 
-        let command_name = normalize_command_name(&words[0]);
-        let args = expand::expand(&words[1..]);
+        let command_name = normalize_command_name(&words[0].text);
+        let args = expand_arguments(&words[1..]);
         outcome = if command_name == "exit" {
             Outcome::Success
         } else if matches!(command_name.as_str(), "cd" | "ls" | "pwd") {

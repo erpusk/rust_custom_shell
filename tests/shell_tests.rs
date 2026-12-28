@@ -124,6 +124,14 @@ fn star_expands_to_matching_files() {
 }
 
 #[test]
+fn quoted_wildcard_stays_literal() {
+    let dir = test_dir("quoted_glob");
+    fs::write(dir.join("match.rs"), "").unwrap();
+    let (out, _) = run_shell("echo \"*.rs\"\n", &dir);
+    assert_eq!(out.trim(), "*.rs");
+}
+
+#[test]
 fn stdout_redirect_writes_file() {
     let dir = test_dir("redirect_out");
     run_shell("echo hello > out.txt\n", &dir);
@@ -235,6 +243,13 @@ fn variables_expand_in_double_quotes_and_assignments_persist() {
     let dir = test_dir("variables_simple");
     let (out, _) = run_shell("FOO=123; BAR=abc; echo \"$BAR $FOO\"\n", &dir);
     assert_eq!(out.trim(), "abc 123");
+}
+
+#[test]
+fn environment_variables_expand_in_both_supported_forms() {
+    let dir = test_dir("environment_variables");
+    let (out, _) = run_shell("echo \"$HOME ${HOME}\"\n", &dir);
+    assert_eq!(out.trim(), format!("{} {}", dir.display(), dir.display()));
 }
 
 #[test]
