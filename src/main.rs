@@ -7,7 +7,7 @@ mod shell;
 mod builtins;
 mod expand;
 mod helper;
-mod redirect;
+mod parser;
 
 use helper::ShellHelper;
 

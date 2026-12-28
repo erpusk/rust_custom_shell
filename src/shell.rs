@@ -2,8 +2,9 @@ use std::fs::File;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use crate::{builtins, expand, redirect};
+use crate::{builtins, expand, parser};
 use crate::builtins::Aliases;
+use crate::parser::{Command as ParsedCommand, LogicalOp};
 
 enum Outcome {
     Success,
@@ -13,19 +14,43 @@ enum Outcome {
 
 // Runs one line. Returns false if the shell should exit.
 pub fn run_line(line: &str, aliases: &mut Aliases) -> bool {
-    for chain in line.split(';') {
-        for command in chain.split("&&") {
-            match run_command(command, aliases) {
-                Outcome::Exit => return false,
-                Outcome::Failure => break, //skip the rest of this && chain
-                Outcome::Success => {}
+    let parsed = match parser::parse_line(line) {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            eprintln!("{}", message);
+            return true;
+        }
+    };
+
+    for item in parsed.items {
+        let mut previous = Outcome::Success;
+        for (index, pipeline) in item.expression.pipelines.iter().enumerate() {
+            if index > 0 {
+                let should_run = match item.expression.operators[index - 1] {
+                    LogicalOp::And => matches!(previous, Outcome::Success),
+                    LogicalOp::Or => matches!(previous, Outcome::Failure),
+                };
+                if !should_run {
+                    continue;
+                }
+            }
+
+            if pipeline.commands.len() != 1 {
+                eprintln!("pipelines are not supported yet");
+                previous = Outcome::Failure;
+                continue;
+            }
+
+            previous = run_command(&pipeline.commands[0], aliases);
+            if matches!(previous, Outcome::Exit) {
+                return false;
             }
         }
     }
     true
 }
 
-fn run_command(command: &str, aliases: &mut Aliases) -> Outcome {
+fn run_command(command: &ParsedCommand, aliases: &mut Aliases) -> Outcome {
     match run(command, aliases) {
         Ok(outcome) => outcome,
         Err(message) => {
@@ -37,50 +62,56 @@ fn run_command(command: &str, aliases: &mut Aliases) -> Outcome {
 
 // Does the real work. An Err here means "print this message and carry on".
 // The `?` after a call means: if it failed, stop and return that error.
-fn run(line: &str, aliases: &mut Aliases) -> Result<Outcome, String> {
-    let line = line.trim();
-    if line == "alias" || line.starts_with("alias ") {
-        let result = builtins::alias(&line[5..], aliases);
-        return Ok(print_builtin_result(result, None, None));
-    }
-    // if first word is an alias, swap it for its value
-    let line = replace_alias(line, aliases);
-
-    // parse
-    let words: Vec<&str> = line.split_whitespace().collect();
-    let (words, redirects) = redirect::parse(&words)?;
+fn run(command: &ParsedCommand, aliases: &mut Aliases) -> Result<Outcome, String> {
+    let mut words: Vec<String> = command.words.iter().map(|word| word.text.clone()).collect();
     if words.is_empty() {
         return Ok(Outcome::Success);
     }
 
-    let command = words[0].as_str();
+    if words[0] == "alias" {
+        let result = builtins::alias(&words[1..].join(" "), aliases);
+        return Ok(print_builtin_result(result, None, None));
+    }
+
+    if let Some(value) = aliases.get(&words[0]) {
+        let replacement = parser::parse_line(value)?;
+        let replacement_words = replacement
+            .items
+            .first()
+            .and_then(|item| item.expression.pipelines.first())
+            .and_then(|pipeline| pipeline.commands.first())
+            .map(|command| command.words.iter().map(|word| word.text.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        words.splice(0..1, replacement_words);
+    }
+
+    let command_name = words[0].as_str();
     let args = expand::expand(&words[1..]);
 
+    let mut stdout_file = None;
+    let mut stderr_file = None;
+    for redirect in &command.redirects {
+        let file = Some(redirect.target.text.clone());
+        match redirect.fd {
+            parser::RedirectFd::Stdout => stdout_file = file,
+            parser::RedirectFd::Stderr => stderr_file = file,
+        }
+    }
+
     // Open the redirect files (like a real shell, before running)
-    let out_file = open_file(redirects.stdout_file)?;
-    let err_file = open_file(redirects.stderr_file)?;
+    let out_file = open_file(stdout_file)?;
+    let err_file = open_file(stderr_file)?;
 
     // execute
-    if command == "exit" {
+    if command_name == "exit" {
         return Ok(Outcome::Exit);
     }
 
-    if command == "cd" || command == "ls" || command == "pwd" {
-        let result = run_builtin(command, &args);
+    if command_name == "cd" || command_name == "ls" || command_name == "pwd" {
+        let result = run_builtin(command_name, &args);
         Ok(print_builtin_result(result, out_file, err_file))
     } else {
-        Ok(run_external(command, &args, out_file, err_file))
-    }
-}
-
-// if the first word is an alias, replace it with its value
-// done only once, so 'alias ls="ls -l"' can't loop forever
-fn replace_alias(line: &str, aliases: &Aliases) -> String {
-    let first_word = line.split_whitespace().next().unwrap_or("");
-
-    match aliases.get(first_word) {
-        Some(value) => format!("{}{}", value, &line[first_word.len()..]),
-        None => line.to_string(),
+        Ok(run_external(command_name, &args, out_file, err_file))
     }
 }
 

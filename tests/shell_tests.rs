@@ -136,3 +136,32 @@ fn chaining_with_semicolon_and_and() {
     assert!(out.contains("two"));
     assert!(!out.contains("skipped"));
 }
+
+#[test]
+fn quoted_arguments_preserve_whitespace() {
+    let dir = test_dir("quoted_whitespace");
+    let (out, _) = run_shell("echo \" ~    ^&*()\"\n", &dir);
+    assert_eq!(out.trim_end(), " ~    ^&*()");
+}
+
+#[test]
+fn adjacent_quoted_and_unquoted_text_is_one_argument() {
+    let dir = test_dir("adjacent_quotes");
+    let (out, _) = run_shell("echo foo\" bar\"\n", &dir);
+    assert_eq!(out.trim(), "foo bar");
+}
+
+#[test]
+fn logical_or_runs_after_failure() {
+    let dir = test_dir("logical_or");
+    let (out, _) = run_shell("false || echo fallback\n", &dir);
+    assert_eq!(out.trim(), "fallback");
+}
+
+#[test]
+fn redirect_accepts_quoted_arguments() {
+    let dir = test_dir("quoted_redirect");
+    run_shell("echo \"hello world\" > out.txt\n", &dir);
+    let content = fs::read_to_string(dir.join("out.txt")).unwrap();
+    assert_eq!(content.trim(), "hello world");
+}
