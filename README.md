@@ -1,9 +1,9 @@
 # Rust Shell Assignment
 
 This project is a small Unix-like shell written in Rust for the university
-assignment. The current milestone covers the integration-test stage: built-in
-commands, external commands, expansion, redirection, command chaining, aliases,
-and automated tests that run against the compiled binary.
+assignment. It supports built-in and external commands, shell syntax parsing,
+expansion, pipelines, redirection, command chaining, aliases, variables, and
+background jobs.
 
 ## Requirements
 
@@ -19,11 +19,18 @@ The shell displays a `> ` prompt. Use `Ctrl-D` or the `exit` command to quit.
 
 Supported features include:
 
-- Built-ins: `cd`, `ls`, `pwd`, `alias`, and `exit`
+- Built-ins: `cd`, `ls`, `pwd`, `alias`, `wait`, and `exit`
 - External commands with basic arguments
-- `~`, `.`, and simple `*` expansion
+- `~`, `.`, and `*` expansion
+- Shell variables, environment variables, and `$?` status expansion
+- Single-quoted literal text and double-quoted variable expansion
 - `>` and `2>` output redirection
-- `;` and `&&` command chaining
+- Pipelines with `|`
+- `;`, `&&`, and `||` command chaining
+- Alias chains with cycle detection
+- Background commands with `&` and `wait`
+- Final command status as the shell process exit code
+- Pest grammar for command parsing
 - Command history, completion, and syntax highlighting through `rustyline`
 
 ## Run the tests
