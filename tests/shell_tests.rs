@@ -27,7 +27,12 @@ fn run_shell(input: &str, dir: &PathBuf) -> (String, String) {
         .unwrap();
 
     // The temporary stdin handle is dropped at the end of this line, which closes the input and makes the shell exit.
-    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
 
     let output = child.wait_with_output().unwrap();
     (
@@ -164,4 +169,47 @@ fn redirect_accepts_quoted_arguments() {
     run_shell("echo \"hello world\" > out.txt\n", &dir);
     let content = fs::read_to_string(dir.join("out.txt")).unwrap();
     assert_eq!(content.trim(), "hello world");
+}
+
+#[test]
+fn external_commands_can_be_piped_in_a_chain() {
+    let dir = test_dir("external_pipeline");
+    let (out, _) = run_shell("printf abc | tr a-z A-Z | cat\n", &dir);
+    assert_eq!(out.trim(), "ABC");
+}
+
+#[test]
+fn builtin_output_can_be_piped_to_an_external_command() {
+    let dir = test_dir("builtin_pipeline");
+    fs::write(dir.join("listed.txt"), "").unwrap();
+    let (out, _) = run_shell("ls | cat\n", &dir);
+    assert!(out.lines().any(|line| line == "listed.txt"));
+}
+
+#[test]
+fn pipeline_handles_large_output() {
+    let dir = test_dir("large_pipeline");
+    let (out, _) = run_shell("head -c 100000 /dev/zero | wc -c\n", &dir);
+    assert_eq!(out.trim(), "100000");
+}
+
+#[test]
+fn pipeline_stages_support_stdout_and_stderr_redirects() {
+    let dir = test_dir("pipeline_redirects");
+    run_shell(
+        "printf abc | cat > out.txt\nbash -c \"echo err >&2\" 2> err.txt | cat\n",
+        &dir,
+    );
+    assert_eq!(fs::read_to_string(dir.join("out.txt")).unwrap(), "abc");
+    assert!(fs::read_to_string(dir.join("err.txt"))
+        .unwrap()
+        .contains("err"));
+}
+
+#[test]
+fn parenthesized_shell_binary_can_be_a_pipeline_stage() {
+    let dir = test_dir("self_pipeline");
+    let input = format!("echo 'echo inner' | ({})\n", shell_bin());
+    let (out, _) = run_shell(&input, &dir);
+    assert!(out.lines().any(|line| line == "inner"));
 }

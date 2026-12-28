@@ -1,1 +1,5 @@
 /target
+.vscode
+.codex
+.aws
+.agents
