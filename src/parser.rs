@@ -192,7 +192,12 @@ fn parse_word(pair: pest::iterators::Pair<'_, Rule>) -> Word {
 
     for ch in raw.chars() {
         if escaped {
-            segment_text.push(ch);
+            if ch != '\n' {
+                if !matches!(ch, '"' | '\\' | '$' | '`') {
+                    segment_text.push('\\');
+                }
+                segment_text.push(ch);
+            }
             escaped = false;
         } else if quote == Some('"') && ch == '\\' {
             escaped = true;

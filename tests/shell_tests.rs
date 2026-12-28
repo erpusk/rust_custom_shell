@@ -185,6 +185,16 @@ fn external_commands_can_be_piped_in_a_chain() {
 }
 
 #[test]
+fn printf_backslash_escapes_survive_quoted_pipeline_arguments() {
+    let dir = test_dir("printf_escapes");
+    let (out, _) = run_shell(
+        "printf \"foo\\nbar\\nbaz\" | head -n 2 | tail -n 1 | cat\n",
+        &dir,
+    );
+    assert_eq!(out.trim(), "bar");
+}
+
+#[test]
 fn builtin_output_can_be_piped_to_an_external_command() {
     let dir = test_dir("builtin_pipeline");
     fs::write(dir.join("listed.txt"), "").unwrap();
@@ -264,4 +274,30 @@ fn alias_cycles_report_an_error_and_shell_continues() {
     let (out, err) = run_shell(input, &dir);
     assert!(err.contains("alias: expansion loop"));
     assert_eq!(out.trim(), "alive");
+}
+
+#[test]
+fn background_command_does_not_block_foreground_commands() {
+    let dir = test_dir("background_nonblocking");
+    let input = "bash -c \"sleep 0.2; touch done\" &\ntest ! -e done && echo immediate\nwait\n";
+    let (out, _) = run_shell(input, &dir);
+    assert!(out.lines().any(|line| line == "immediate"));
+    assert!(dir.join("done").exists());
+}
+
+#[test]
+fn wait_waits_for_background_jobs() {
+    let dir = test_dir("background_wait");
+    let input = "bash -c \"sleep 0.1; touch done\" &\nwait\ntest -e done && echo waited\n";
+    let (out, _) = run_shell(input, &dir);
+    assert!(out.lines().any(|line| line == "waited"));
+}
+
+#[test]
+fn background_commands_do_not_consume_shell_stdin() {
+    let dir = test_dir("background_stdin");
+    let input =
+        "cat > /dev/null &\necho foo\ncat > /dev/null &\necho bar\ncat > /dev/null &\necho baz\n";
+    let (out, _) = run_shell(input, &dir);
+    assert_eq!(out.lines().collect::<Vec<_>>(), ["foo", "bar", "baz"]);
 }

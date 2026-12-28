@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::builtins::Aliases;
@@ -17,6 +17,7 @@ pub struct ShellState {
     aliases: Aliases,
     variables: HashMap<String, String>,
     last_status: i32,
+    jobs: Vec<Child>,
 }
 
 impl ShellState {
@@ -52,6 +53,20 @@ pub fn run_line(line: &str, state: &mut ShellState) -> bool {
     };
 
     for item in parsed.items {
+        if item.background {
+            let outcome = if item.expression.pipelines.len() == 1
+                && item.expression.operators.is_empty()
+                && item.expression.pipelines[0].commands.len() == 1
+            {
+                run_background_command(&item.expression.pipelines[0].commands[0], state)
+            } else {
+                eprintln!("background pipelines and command chains are not supported yet");
+                Outcome::Failure
+            };
+            state.last_status = outcome.status();
+            continue;
+        }
+
         let mut previous = Outcome::Success;
         for (index, pipeline) in item.expression.pipelines.iter().enumerate() {
             if index > 0 {
@@ -134,6 +149,9 @@ fn run(command: &ParsedCommand, state: &mut ShellState) -> Result<Outcome, Strin
     if command_name == "exit" {
         return Ok(Outcome::Exit);
     }
+    if command_name == "wait" {
+        return Ok(wait_for_jobs(state));
+    }
 
     if command_name == "cd" || command_name == "ls" || command_name == "pwd" {
         let result = run_builtin(command_name, &args);
@@ -141,6 +159,93 @@ fn run(command: &ParsedCommand, state: &mut ShellState) -> Result<Outcome, Strin
     } else {
         Ok(run_external(command_name, &args, out_file, err_file))
     }
+}
+
+fn run_background_command(command: &ParsedCommand, state: &mut ShellState) -> Outcome {
+    if command
+        .words
+        .first()
+        .is_some_and(|word| word.text == "alias")
+    {
+        return match run(command, state) {
+            Ok(outcome) => outcome,
+            Err(message) => {
+                eprintln!("{}", message);
+                Outcome::Failure
+            }
+        };
+    }
+
+    let words = match command_words(command, state) {
+        Ok(words) => apply_assignments(words, state),
+        Err(message) => {
+            eprintln!("{}", message);
+            return Outcome::Failure;
+        }
+    };
+    if words.is_empty() || words[0] == "exit" {
+        return Outcome::Success;
+    }
+    if words[0] == "wait" {
+        return wait_for_jobs(state);
+    }
+
+    let command_name = normalize_command_name(&words[0]);
+    let args = expand::expand(&words[1..]);
+    let mut stdout_path = None;
+    let mut stderr_path = None;
+    for redirect in &command.redirects {
+        match redirect.fd {
+            parser::RedirectFd::Stdout => stdout_path = Some(expand_word(&redirect.target, state)),
+            parser::RedirectFd::Stderr => stderr_path = Some(expand_word(&redirect.target, state)),
+        }
+    }
+
+    let stdout_file = match open_file(stdout_path) {
+        Ok(file) => file,
+        Err(message) => {
+            eprintln!("{}", message);
+            return Outcome::Failure;
+        }
+    };
+    let stderr_file = match open_file(stderr_path) {
+        Ok(file) => file,
+        Err(message) => {
+            eprintln!("{}", message);
+            return Outcome::Failure;
+        }
+    };
+
+    let mut process = Command::new(&command_name);
+    process.args(&args).stdin(Stdio::null());
+    if let Some(file) = stdout_file {
+        process.stdout(Stdio::from(file));
+    }
+    if let Some(file) = stderr_file {
+        process.stderr(Stdio::from(file));
+    }
+
+    match process.spawn() {
+        Ok(child) => {
+            state.jobs.push(child);
+            Outcome::Success
+        }
+        Err(error) => {
+            eprintln!("{}: {}", command_name, error);
+            Outcome::Failure
+        }
+    }
+}
+
+fn wait_for_jobs(state: &mut ShellState) -> Outcome {
+    let mut outcome = Outcome::Success;
+    for mut job in state.jobs.drain(..) {
+        match job.wait() {
+            Ok(status) if status.success() => outcome = Outcome::Success,
+            Ok(_) | Err(_) => outcome = Outcome::Failure,
+        }
+    }
+    outcome
 }
 
 fn command_words(command: &ParsedCommand, state: &ShellState) -> Result<Vec<String>, String> {
